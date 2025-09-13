@@ -1,0 +1,333 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Solar System Explorer</title>
+  <style>
+    :root{ --bg:#071028; --card:#0b2742; --accent:#ffd166; --muted:#9fb4c8 }
+    html,body{height:100%;margin:0;font-family:Inter,ui-sans-serif,system-ui,Segoe UI,Roboto,'Helvetica Neue',Arial}
+    body{background:radial-gradient(circle at 20% 10%, rgba(255,209,102,0.05), transparent 10%), var(--bg); color:#e6f0fb; display:flex}
+    /* Layout */
+    .app{display:grid;grid-template-columns:1fr 360px;gap:18px;padding:18px;width:100%;box-sizing:border-box}
+    .canvas-wrap{background:linear-gradient(180deg, rgba(255,255,255,0.02), transparent);border-radius:12px;padding:12px;display:flex;flex-direction:column;align-items:stretch}
+    canvas{width:100%;height:calc(100vh - 110px);border-radius:8px;background:transparent}
+    .sidebar{width:360px;background:linear-gradient(180deg, rgba(255,255,255,0.02), rgba(0,0,0,0.03));border-radius:12px;padding:14px;box-sizing:border-box}
+    h1{margin:6px 0 10px;font-size:18px}
+    .controls{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+    .btn{background:var(--card);border:1px solid rgba(255,255,255,0.02);padding:8px 10px;border-radius:8px;cursor:pointer}
+    .btn:hover{transform:translateY(-1px)}
+    .row{display:flex;align-items:center;gap:8px;margin:8px 0}
+    label{font-size:13px;color:var(--muted)}
+    input[type=range]{width:100%}
+    .info{background:linear-gradient(180deg, rgba(255,255,255,0.02), transparent);padding:12px;border-radius:8px;margin-top:12px}
+    .planet-list{display:flex;flex-direction:column;gap:6px;max-height:300px;overflow:auto;margin-top:10px}
+    .planet-item{display:flex;gap:10px;align-items:center;padding:8px;border-radius:8px;background:rgba(255,255,255,0.01);cursor:pointer}
+    .planet-item:hover{background:rgba(255,255,255,0.02)}
+    .swatch{width:18px;height:18px;border-radius:50%}
+    .muted{color:var(--muted);font-size:13px}
+    footer{font-size:12px;color:var(--muted);margin-top:12px}
+    .center-hint{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);color:rgba(255,255,255,0.04);font-size:22px;pointer-events:none}
+    @media (max-width:900px){.app{grid-template-columns:1fr}}
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div class="canvas-wrap">
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <h1>Solar System Explorer</h1>
+        <div class="muted">Interactive orbital simulation • click a planet for details</div>
+      </div>
+      <div style="position:relative;flex:1">
+        <canvas id="space"></canvas>
+        <div class="center-hint">☼ Sun at center • use mouse to pan, wheel to zoom</div>
+      </div>
+    </div>
+
+    <aside class="sidebar">
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <div>
+          <strong>Controls</strong>
+          <div class="muted">Playback & visualization</div>
+        </div>
+        <div style="display:flex;gap:8px">
+          <button class="btn" id="reset">Reset</button>
+        </div>
+      </div>
+
+      <div class="controls">
+        <button class="btn" id="playPause">Pause</button>
+        <button class="btn" id="toggleOrbits">Orbits: On</button>
+        <button class="btn" id="toggleLabels">Labels: On</button>
+      </div>
+
+      <div class="row">
+        <label style="flex:1">Speed</label>
+        <input id="speed" type="range" min="0" max="5" step="0.1" value="1">
+      </div>
+
+      <div class="row">
+        <label style="flex:1">Zoom</label>
+        <input id="zoomRange" type="range" min="0.2" max="3" step="0.01" value="1">
+      </div>
+
+      <div class="info" id="selectedInfo">
+        <strong id="pname">Sun</strong>
+        <div class="muted" id="psummary">Click any planet to see details.</div>
+      </div>
+
+      <div style="margin-top:8px">
+        <strong>Planets</strong>
+        <div class="planet-list" id="planetList"></div>
+      </div>
+
+      <footer>
+        Built with plain HTML/CSS/JS — physics simplified for visualization.
+      </footer>
+    </aside>
+  </div>
+
+  <script>
+    // --- Data for planets (simplified and scaled for visualization) ---
+    const PLANETS = [
+      {name:'Mercury', color:'#b7b7b7', radius:3, dist:40, period:88, info:'Small, rocky. Closest to the Sun.'},
+      {name:'Venus', color:'#e7c48b', radius:6, dist:65, period:225, info:'Thick toxic atmosphere, hottest planet.'},
+      {name:'Earth', color:'#4aa3ff', radius:6.5, dist:95, period:365, info:'Our home — liquid water and life.'},
+      {name:'Mars', color:'#d96b4a', radius:4.5, dist:140, period:687, info:'The red planet — iron oxide on surface.'},
+      {name:'Jupiter', color:'#f2c089', radius:14, dist:220, period:4333, info:'Gas giant — largest planet.'},
+      {name:'Saturn', color:'#efd3a6', radius:12, dist:300, period:10759, info:'Gas giant with prominent rings.'},
+      {name:'Uranus', color:'#9be6e6', radius:9, dist:360, period:30687, info:'Ice giant tipped on its side.'},
+      {name:'Neptune', color:'#406fff', radius:9, dist:420, period:60190, info:'Ice giant, deep blue color.'}
+    ];
+
+    // Canvas + interaction setup
+    const canvas = document.getElementById('space');
+    const ctx = canvas.getContext('2d');
+    let DPR = window.devicePixelRatio || 1;
+
+    // State
+    const state = {
+      t: 0,
+      running: true,
+      speed: 1,
+      showOrbits: true,
+      showLabels: true,
+      zoom: 1,
+      panX: 0,
+      panY: 0,
+      dragging:false,
+      lastMouse:null,
+      selected: null
+    };
+
+    // Resize canvas to container
+    function resize(){
+      const rect = canvas.getBoundingClientRect();
+      canvas.width = Math.floor(rect.width * DPR);
+      canvas.height = Math.floor(rect.height * DPR);
+      ctx.setTransform(DPR,0,0,DPR,0,0);
+    }
+    window.addEventListener('resize',resize);
+
+    // Convert world coords to screen
+    function worldToScreen(x,y){
+      const cx = canvas.width / DPR / 2 + state.panX;
+      const cy = canvas.height / DPR / 2 + state.panY;
+      return {x: cx + x * state.zoom, y: cy + y * state.zoom};
+    }
+
+    function screenToWorld(sx,sy){
+      const cx = canvas.width / DPR / 2 + state.panX;
+      const cy = canvas.height / DPR / 2 + state.panY;
+      return {x: (sx - cx) / state.zoom, y: (sy - cy) / state.zoom};
+    }
+
+    // Draw loop
+    function draw(){
+      const w = canvas.width / DPR, h = canvas.height / DPR;
+      ctx.clearRect(0,0,w,h);
+
+      // background stars
+      drawStars();
+
+      // sun
+      const sunScreen = worldToScreen(0,0);
+      ctx.beginPath();
+      const sunRadius = 24 * state.zoom; // scale sun with zoom for visibility
+      const grd = ctx.createRadialGradient(sunScreen.x, sunScreen.y, 2, sunScreen.x, sunScreen.y, sunRadius*2);
+      grd.addColorStop(0,'#fff7cc');
+      grd.addColorStop(0.4,'#ffd166');
+      grd.addColorStop(1,'rgba(255,209,102,0.04)');
+      ctx.fillStyle = grd;
+      ctx.arc(sunScreen.x, sunScreen.y, sunRadius, 0, Math.PI*2);
+      ctx.fill();
+
+      // Draw each planet orbit and planet
+      for(let i=0;i<PLANETS.length;i++){
+        const p = PLANETS[i];
+        // angular position using simplified Kepler (uniform circular)
+        const ang = (state.t / p.period) * Math.PI * 2;
+        const x = Math.cos(ang) * p.dist;
+        const y = Math.sin(ang) * p.dist;
+        p._screen = worldToScreen(x,y);
+        p._pos = {x,y};
+
+        // orbit path
+        if(state.showOrbits){
+          ctx.beginPath();
+          const r = p.dist * state.zoom;
+          ctx.strokeStyle = 'rgba(255,255,255,0.03)';
+          ctx.lineWidth = 1;
+          ctx.ellipse(sunScreen.x, sunScreen.y, r, r, 0, 0, Math.PI*2);
+          ctx.stroke();
+        }
+
+        // planet body
+        const pr = Math.max(1.5, p.radius * state.zoom);
+        ctx.beginPath();
+        ctx.fillStyle = p.color;
+        ctx.arc(p._screen.x, p._screen.y, pr, 0, Math.PI*2);
+        ctx.fill();
+
+        // label
+        if(state.showLabels){
+          ctx.font = `${Math.max(10,8*state.zoom)}px Inter, sans-serif`;
+          ctx.fillStyle = 'rgba(230,240,251,0.9)';
+          ctx.fillText(p.name, p._screen.x + pr + 6, p._screen.y - pr - 6);
+        }
+      }
+
+      // selection highlight
+      if(state.selected){
+        const p = state.selected;
+        ctx.beginPath();
+        ctx.strokeStyle = 'rgba(255,210,100,0.9)';
+        ctx.lineWidth = 2;
+        ctx.arc(p._screen.x, p._screen.y, Math.max(10, p.radius*state.zoom+6), 0, Math.PI*2);
+        ctx.stroke();
+      }
+    }
+
+    // Basic starfield (static)
+    let stars = null;
+    function makeStars(){
+      const count = 200;
+      stars = Array.from({length:count}, ()=>({x: Math.random(), y: Math.random(), s: Math.random()*1.2}));
+    }
+    function drawStars(){
+      if(!stars) makeStars();
+      const w = canvas.width / DPR, h = canvas.height / DPR;
+      for(const s of stars){
+        ctx.beginPath();
+        ctx.fillStyle = `rgba(255,255,255,${0.03 + s.s*0.12})`;
+        ctx.arc(s.x * w, s.y * h, s.s, 0, Math.PI*2);
+        ctx.fill();
+      }
+    }
+
+    // Animation tick
+    let last = performance.now();
+    function tick(now){
+      const dt = (now - last)/1000; last = now;
+      if(state.running){
+        state.t += dt * state.speed * 30; // scaled time for nicer motion
+      }
+      draw();
+      requestAnimationFrame(tick);
+    }
+
+    // Interaction: click detection
+    canvas.addEventListener('click',(e)=>{
+      const rect = canvas.getBoundingClientRect();
+      const mx = (e.clientX - rect.left);
+      const my = (e.clientY - rect.top);
+      for(const p of PLANETS){
+        const dx = mx - p._screen.x; const dy = my - p._screen.y;
+        const dist = Math.sqrt(dx*dx+dy*dy);
+        const pr = Math.max(4, p.radius*state.zoom);
+        if(dist <= pr + 6){
+          selectPlanet(p); return;
+        }
+      }
+      // if clicked empty space — deselect
+      selectPlanet(null);
+    });
+
+    // Panning
+    canvas.addEventListener('mousedown',(e)=>{
+      state.dragging = true; state.lastMouse = {x:e.clientX, y:e.clientY};
+    });
+    window.addEventListener('mouseup',()=>{state.dragging=false; state.lastMouse=null});
+    window.addEventListener('mousemove',(e)=>{
+      if(!state.dragging) return;
+      const dx = e.clientX - state.lastMouse.x;
+      const dy = e.clientY - state.lastMouse.y;
+      state.panX += dx; state.panY += dy; state.lastMouse = {x:e.clientX,y:e.clientY};
+    });
+
+    // Zoom with wheel and slider
+    canvas.addEventListener('wheel',(e)=>{
+      e.preventDefault();
+      const oldZoom = state.zoom;
+      const delta = -e.deltaY * 0.001;
+      state.zoom = Math.min(3, Math.max(0.2, state.zoom + delta));
+      // optional: zoom to mouse
+    },{passive:false});
+
+    // UI controls
+    document.getElementById('playPause').addEventListener('click',()=>{
+      state.running = !state.running; document.getElementById('playPause').textContent = state.running ? 'Pause':'Play';
+    });
+    document.getElementById('toggleOrbits').addEventListener('click',()=>{
+      state.showOrbits = !state.showOrbits; document.getElementById('toggleOrbits').textContent = 'Orbits: ' + (state.showOrbits? 'On':'Off');
+    });
+    document.getElementById('toggleLabels').addEventListener('click',()=>{
+      state.showLabels = !state.showLabels; document.getElementById('toggleLabels').textContent = 'Labels: ' + (state.showLabels? 'On':'Off');
+    });
+    document.getElementById('speed').addEventListener('input',(e)=>{state.speed = parseFloat(e.target.value)});
+    document.getElementById('zoomRange').addEventListener('input',(e)=>{state.zoom = parseFloat(e.target.value)});
+    document.getElementById('reset').addEventListener('click',()=>{state.panX=0;state.panY=0;state.zoom=1;state.speed=1;document.getElementById('speed').value=1;document.getElementById('zoomRange').value=1});
+
+    // Selection UI
+    function selectPlanet(p){
+      state.selected = p;
+      const nameEl = document.getElementById('pname');
+      const sumEl = document.getElementById('psummary');
+      if(p){
+        nameEl.textContent = p.name;
+        sumEl.innerHTML = `<div class=muted>Orbit radius (visual): ${p.dist}</div><div class=muted>Orbital period (days): ${p.period}</div><p style=margin-top:6px>${p.info}</p>`;
+      } else {
+        nameEl.textContent = 'Sun';
+        sumEl.textContent = 'Click any planet to see details.';
+      }
+    }
+
+    // Build planet list in sidebar
+    function buildList(){
+      const list = document.getElementById('planetList'); list.innerHTML='';
+      PLANETS.forEach(p=>{
+        const el = document.createElement('div'); el.className='planet-item';
+        el.innerHTML = `<div class=swatch style='background:${p.color}'></div><div style='flex:1'><strong>${p.name}</strong><div class='muted'>Period: ${p.period} days</div></div>`;
+        el.addEventListener('click',()=>{ selectPlanet(p); // center view on planet
+          // pan smoothly to the planet
+          state.panX = (canvas.width/DPR/2) - p._screen.x; state.panY = (canvas.height/DPR/2) - p._screen.y;
+        });
+        list.appendChild(el);
+      });
+    }
+
+    // Initialize
+    (function init(){
+      resize(); makeStars(); buildList(); selectPlanet(null);
+      last = performance.now(); requestAnimationFrame(tick);
+    })();
+
+    // Accessibility & keyboard
+    window.addEventListener('keydown',(e)=>{
+      if(e.key === ' '){ state.running = !state.running; document.getElementById('playPause').textContent = state.running ? 'Pause':'Play'; }
+      if(e.key === '+') state.zoom = Math.min(3, state.zoom + 0.1);
+      if(e.key === '-') state.zoom = Math.max(0.2, state.zoom - 0.1);
+    });
+  </script>
+</body>
+</html>
